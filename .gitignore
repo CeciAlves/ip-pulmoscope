@@ -16,3 +16,7 @@ frontend/.vite/
 Thumbs.db
 .vscode/
 .idea/
+# CUDA (a biblioteca é compilada em cada máquina com make -C backend/cuda)
+*.so
+backend/cuda/*.o
+backend/cuda/threshold_cli

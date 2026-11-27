@@ -5,7 +5,7 @@ Benchmark de limiarização CPU × GPU (executado fora da aplicação).
 Motores comparados:
   CPU-A  cv2.threshold (OpenCV, otimizado; é o motor de CPU da API)
   CPU-B  NumPy (operação vetorizada, linha de base sem OpenCV)
-  GPU    kernel CUDA C próprio (o mesmo da API)
+  GPU    kernel próprio em CUDA C/C++ (cuda/threshold.cu, o mesmo da API)
 
 Cenários:
   1. Só a limiarização, GPU sem transferências (tempo do kernel por eventos CUDA).
@@ -34,6 +34,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src.services import cuda_threshold
 from src.services import segmentation_service as seg
 
 EXEMPLO = Path(__file__).resolve().parent.parent / "frontend" / "public" / "image-example.png"
@@ -66,25 +67,8 @@ def _numpy(img, t):
 
 
 def _medir_gpu_kernel(img, t, n, aquecimento):
-    """Cenário 1: imagem já na GPU, mede só o kernel com eventos CUDA."""
-    cp = seg.cp
-    h, w = img.shape
-    grid = ((w + seg.BLOCK[0] - 1) // seg.BLOCK[0], (h + seg.BLOCK[1] - 1) // seg.BLOCK[1])
-    entrada = cp.asarray(img)
-    saida = cp.empty_like(entrada)
-    args = (entrada, saida, np.int32(w), np.int32(h), np.int32(t))
-    inicio, fim = cp.cuda.Event(), cp.cuda.Event()
-
-    for _ in range(aquecimento):
-        seg._threshold_kernel(grid, seg.BLOCK, args)
-    tempos = []
-    for _ in range(n):
-        inicio.record()
-        seg._threshold_kernel(grid, seg.BLOCK, args)
-        fim.record()
-        fim.synchronize()
-        tempos.append(cp.cuda.get_elapsed_time(inicio, fim))
-    return tempos
+    """Cenário 1: imagem já na GPU, mede só o kernel com eventos CUDA (no código C++)."""
+    return cuda_threshold.kernel_bench(img, t, n, aquecimento)
 
 
 def _medir_gpu_com_copias(img, t, n, aquecimento):
@@ -187,8 +171,7 @@ def main() -> None:
         sys.exit(f"Não foi possível ler {args.imagem}")
 
     if seg.GPU_AVAILABLE:
-        props = seg.cp.cuda.runtime.getDeviceProperties(0)
-        print(f"GPU: {props['name'].decode()}")
+        print(f"GPU: {cuda_threshold.device_name()}")
     else:
         print("GPU indisponível: medindo só a CPU.")
 

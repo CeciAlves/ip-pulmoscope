@@ -9,8 +9,9 @@ Premissa:
 
 Motores:
  - cpu: limiarização com cv2.threshold (OpenCV).
- - gpu: kernel CUDA C próprio (compilado em tempo de execução pelo CuPy).
-   Opcional: sem GPU ou sem CuPy, o serviço cai automaticamente para a CPU.
+ - gpu: kernel próprio em CUDA C/C++ (cuda/threshold.cu), compilado com nvcc em
+   uma biblioteca compartilhada e chamado via ctypes (cuda_threshold.py).
+   Opcional: sem GPU ou sem a biblioteca compilada, o serviço cai automaticamente para a CPU.
 Os componentes conectados (OpenCV) rodam sempre na CPU.
 """
 
@@ -21,66 +22,22 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
+from src.services import cuda_threshold
+
 logger = logging.getLogger(__name__)
 
 # Suporte opcional a GPU
 
-# Kernel de limiarização invertida em CUDA C: um thread por pixel, blocos 16x16.
-# Threads vizinhas em x leem/escrevem bytes vizinhos (acesso coalescido).
-THRESHOLD_KERNEL_SRC = r"""
-extern "C" __global__
-void threshold_inv(const unsigned char* in, unsigned char* out,
-                   int width, int height, int threshold)
-{
-    int x = blockIdx.x * blockDim.x + threadIdx.x;
-    int y = blockIdx.y * blockDim.y + threadIdx.y;
-    if (x >= width || y >= height) return;
-
-    int idx = y * width + x;
-    out[idx] = (in[idx] < threshold) ? 255 : 0;
-}
-"""
-BLOCK = (16, 16)
-
-# o CuPy é opcional: sem ele (ou sem placa NVIDIA), o sistema roda só na CPU
-try:
-    import cupy as cp
-
-    GPU_AVAILABLE = cp.cuda.runtime.getDeviceCount() > 0
-    _threshold_kernel = cp.RawKernel(THRESHOLD_KERNEL_SRC, "threshold_inv")
-except Exception:
-    cp = None
-    GPU_AVAILABLE = False
+# o kernel fica em CUDA C/C++ (cuda/threshold.cu), compilado com nvcc em uma
+# biblioteca compartilhada; sem ela (ou sem placa NVIDIA), o sistema roda só na CPU
+GPU_AVAILABLE = cuda_threshold.available()
 
 
 def _threshold_gpu(img: np.ndarray, threshold: int) -> Tuple[np.ndarray, float, float]:
     """Limiarização na GPU. Retorna (máscara, tempo do kernel, tempo de cópia), em ms."""
-    height, width = img.shape
-    grid = ((width + BLOCK[0] - 1) // BLOCK[0], (height + BLOCK[1] - 1) // BLOCK[1])
-
-    # eventos CUDA medem o tempo no próprio dispositivo (mais preciso que o relógio da CPU)
-    e0, e1, e2, e3 = (cp.cuda.Event() for _ in range(4))
-
-    # H2D: copia a imagem da memória da CPU para a GPU
-    e0.record()
-    img_gpu = cp.asarray(np.ascontiguousarray(img))
-    mask_gpu = cp.empty_like(img_gpu)
-    e1.record()
-
-    # kernel: pixels abaixo do limiar viram 255, os demais 0
-    _threshold_kernel(
-        grid, BLOCK, (img_gpu, mask_gpu, np.int32(width), np.int32(height), np.int32(threshold))
-    )
-    e2.record()
-
-    # D2H: traz a máscara de volta para a CPU
-    mask = cp.asnumpy(mask_gpu)
-    e3.record()
-    e3.synchronize()
-
-    kernel_ms = cp.cuda.get_elapsed_time(e1, e2)
-    transfer_ms = cp.cuda.get_elapsed_time(e0, e1) + cp.cuda.get_elapsed_time(e2, e3)
-    return mask, kernel_ms, transfer_ms
+    # cudaMalloc, cópias H2D/D2H, lançamento e cudaFree acontecem no código C++;
+    # os tempos vêm de eventos CUDA medidos no próprio dispositivo
+    return cuda_threshold.threshold(img, threshold)
 
 
 def _threshold_opencv(img: np.ndarray, threshold: int) -> np.ndarray:
@@ -154,7 +111,7 @@ def _dice_iou(pred: np.ndarray, gt: np.ndarray) -> Tuple[float, float]:
 def _warmup_gpu() -> None:
     """Executa o caminho completo da GPU (H2D, kernel, D2H) para pagar a inicialização do CUDA antes da primeira requisição."""
     sample = np.zeros((512, 512), dtype=np.uint8)
-    # Duas passadas: a primeira inicializa (e compila o kernel), a segunda estabiliza o pool de memória
+    # duas passadas: a primeira cria o contexto CUDA e carrega o kernel, a segunda estabiliza os tempos
     for _ in range(2):
         _threshold_gpu(sample, 120)
 

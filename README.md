@@ -8,7 +8,7 @@ Protótipo educacional para processamento, segmentação e visualização de ima
 |---|---|
 | Frontend | React, Vite, Tailwind CSS v4, Lucide Icons |
 | Backend | Python, FastAPI, OpenCV, NumPy |
-| GPU (opcional) | CuPy (`RawKernel`), kernel em CUDA C |
+| GPU (opcional) | CUDA C/C++ (`nvcc`), biblioteca compartilhada chamada via `ctypes` |
 
 ---
 
@@ -19,7 +19,7 @@ Protótipo educacional para processamento, segmentação e visualização de ima
 - Git
 - Python 3.10 ou superior
 - Node.js 20 ou superior e npm (o Tailwind v4 não funciona no Node 18)
-- *(Opcional)* GPU NVIDIA com driver recente, para o motor GPU. No Windows, use o WSL2: o driver fica no Windows e o `nvidia-smi` deve funcionar dentro do WSL.
+- *(Opcional)* GPU NVIDIA com driver recente e o CUDA Toolkit (`nvcc`), para o motor GPU. No Windows, use o WSL2: o driver fica no Windows e o `nvidia-smi` deve funcionar dentro do WSL.
 
 ### 1. Clonar o repositório
 
@@ -63,19 +63,33 @@ O frontend espera a API em `http://localhost:8000`.
 
 ### 4. Suporte à GPU (opcional)
 
+O kernel fica em `backend/cuda/threshold.cu` (CUDA C/C++) e precisa ser compilado uma vez em cada máquina, porque a biblioteca gerada depende da placa e do driver e não é versionada.
+
+1. Instale o CUDA Toolkit, que traz o compilador `nvcc`. A versão do toolkit não pode passar da que o driver suporta (o `nvidia-smi` mostra essa versão no canto superior direito). No **WSL2**, use o pacote do repositório CUDA para *WSL-Ubuntu*, que instala só o toolkit, sem driver (o driver fica no Windows).
+2. Confira: `nvcc --version` e `nvidia-smi`.
+3. Compile, a partir da raiz do projeto:
+
 ```bash
-cd backend
-source venv/bin/activate
-pip install -r requirements-gpu.txt
+make -C backend/cuda              # gera backend/cuda/libthreshold.so
 ```
 
-O arquivo instala o CuPy (`cupy-cuda13x`); use `cupy-cuda12x` se o seu driver for CUDA 12. Sem o CuPy ou sem placa NVIDIA, o sistema **continua funcionando**: ao escolher "GPU", a limiarização cai para a CPU e a resposta informa o motor realmente usado.
+Se o `nvcc` não aceitar `-arch=native` (versões anteriores à 11.5), informe a arquitetura da placa, por exemplo `make -C backend/cuda ARCH=sm_86` para as RTX 30xx. Para usar uma biblioteca em outro caminho, defina a variável `PULMOSCOPE_CUDA_LIB`.
+
+Há também um executável de demonstração, no padrão da disciplina (`backend/cuda/main.cu`): lê a imagem com OpenCV em C++, limiariza na GPU com o mesmo núcleo da API, salva a máscara e imprime os tempos de H2D, kernel e D2H, conferindo o resultado com a CPU. Ele precisa do OpenCV para C++ (`sudo apt install libopencv-dev`) e não é necessário para a API:
+
+```bash
+make -C backend/cuda cli
+backend/cuda/threshold_cli frontend/public/amostras/meio.png mascara.png 120
+```
+
+Depois de compilar, reinicie o servidor. Sem a biblioteca, sem o toolkit ou sem placa NVIDIA, o sistema **continua funcionando**: ao escolher "GPU", a limiarização cai para a CPU e a resposta informa o motor realmente usado.
 
 ### Solução de problemas
 
 - **`python: command not found` ou pacotes ausentes:** o ambiente virtual não está ativado (o prompt deve mostrar `(venv)`). No Linux, o comando é `python3` fora do venv.
 - **"Erro ao comunicar com o backend":** confirme que o servidor está rodando na porta 8000.
-- **GPU indisponível:** verifique `nvidia-smi` e o pacote do CuPy. A aplicação segue na CPU, com um aviso.
+- **GPU indisponível:** verifique `nvidia-smi` e se `backend/cuda/libthreshold.so` existe (o log do servidor avisa quando não encontra a biblioteca). A aplicação segue na CPU, com um aviso.
+- **`nvcc` recusa o `g++` ("unsupported GNU version"):** aponte para um `g++` compatível com `make -C backend/cuda NVCC="nvcc -ccbin g++-12"` (troque pela versão instalada).
 
 ---
 
@@ -84,7 +98,7 @@ O arquivo instala o CuPy (`cupy-cuda13x`); use `cupy-cuda12x` se o seu driver fo
 O sistema transforma a imagem em uma máscara dos pulmões em oito etapas.
 
 1. **Leitura da imagem.** A imagem é aberta em tons de cinza com o OpenCV, de modo que cada pixel passa a ter um único valor, de 0 (preto) a 255 (branco).
-2. **Limiarização.** Em seguida, define-se um valor de corte, o *limiar*, e todo pixel mais escuro que ele é marcado, já que o ar dos pulmões aparece escuro na tomografia. Esta é a etapa que roda na GPU (um thread CUDA por pixel) ou na CPU, e o limiar pode ser escolhido pelo usuário ou calculado automaticamente (método de Otsu).
+2. **Limiarização.** Em seguida, define-se um valor de corte, o *limiar*, e todo pixel mais escuro que ele é marcado, já que o ar dos pulmões aparece escuro na tomografia. Esta é a etapa que roda na GPU (um kernel CUDA C/C++, um thread por pixel, com cópia da imagem para a placa e da máscara de volta) ou na CPU, e o limiar pode ser escolhido pelo usuário ou calculado automaticamente (método de Otsu).
 3. **Identificação do corpo.** Como o ar que fica fora do paciente também é escuro, é preciso saber onde o corpo está. Para isso, pega-se tudo o que *não* é escuro (o tecido) e apagam-se as estruturas finas, como a mesa do tomógrafo (operação chamada de abertura morfológica). Depois, fica-se com a maior região restante e preenchem-se os seus buracos. O resultado é a silhueta do corpo, com os pulmões dentro dela.
 4. **Separação das regiões escuras.** Os pixels escuros vizinhos são agrupados em regiões (componentes conectados), cada uma com sua área e o seu centro.
 5. **Escolha das regiões que são pulmão.** Só ficam as regiões que estão quase inteiramente dentro do corpo, que não são pequenas demais (nem em área absoluta, nem em relação à maior região) e que não estão no terço da frente do corpo, onde fica o gás do estômago e do intestino. Por isso, a quantidade de regiões que sobra varia de corte para corte.
@@ -101,7 +115,7 @@ Os parâmetros (áreas mínimas, frações, tamanho da abertura) são constantes
 | Decisão | Motivo |
 |---|---|
 | Só a **limiarização** roda na GPU | É a etapa naturalmente paralela (um pixel, um thread). Os componentes conectados e os filtros ficam no OpenCV, na CPU. |
-| Kernel **CUDA C compilado em execução** (CuPy `RawKernel`) | Mantém o kernel próprio em CUDA C sem exigir uma toolchain C++ separada nem compilação prévia. O código que o lança é Python. |
+| Kernel em **CUDA C/C++** compilado com `nvcc` em biblioteca compartilhada, chamada via `ctypes` | Alocação (`cudaMalloc`), cópias (`cudaMemcpy`), lançamento `<<<grid, bloco>>>` e liberação (`cudaFree`) ficam em C++, no padrão da disciplina, e os tempos vêm de eventos CUDA. O backend continua em Python, e a `ctypes` é da biblioteca padrão, sem dependência extra. Um executável separado pagaria a criação do processo e do contexto CUDA a cada requisição. |
 | **Fallback automático para a CPU** | Quem não tem GPU roda o projeto sem instalar nada extra, e a resposta informa o motor realmente usado. |
 | **Aceitar só regiões dentro do corpo**, em vez de descartar as que tocam a borda da imagem | A primeira versão descartava o ar encostado nas bordas, por ser o ar de fora do paciente. Mas a mesa do tomógrafo forma uma "concha" que prende ar sem encostar em borda alguma, e esse ar era confundido com pulmão. Agora o corpo é identificado primeiro, e só o que está dentro dele é aceito. |
 | **Manter todas as regiões relevantes**, em vez de apenas as duas maiores | A primeira versão sempre ficava com as duas maiores regiões escuras, supondo um pulmão por região. Em cortes de ápice ou de base, porém, um pulmão pode aparecer em pedaços, ou só um lado pode aparecer. Agora ficam todas as regiões com pelo menos 10% do tamanho da maior, e o resultado pode ter qualquer quantidade de regiões. |
@@ -116,7 +130,7 @@ Os parâmetros (áreas mínimas, frações, tamanho da abertura) são constantes
 
 | Requisito | Situação |
 |---|---|
-| Kernel de limiarização em CUDA C/C++ | **Atendido.** O kernel `threshold_inv` é escrito em CUDA C. O código que o lança e faz as cópias de memória é Python (CuPy). |
+| Kernel de limiarização em CUDA C/C++ | **Atendido.** O kernel `threshold_inv` e o código que aloca a memória da GPU, copia a imagem, lança o kernel e traz a máscara de volta estão em `backend/cuda/threshold.cu`, compilado com `nvcc`. |
 | Selecionar componentes conectados internos e gerar a máscara binária | **Atendido**, com mudança de critério (ver abaixo). |
 | Testar diferentes cortes, calcular a área e comparar CPU × GPU | **Atendido.** Galeria com 6 cortes, área em pixels e o script `backend/benchmark.py` para o comparativo. |
 
