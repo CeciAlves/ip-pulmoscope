@@ -24,8 +24,8 @@ Protótipo educacional para processamento, segmentação e visualização de ima
 ### 1. Clonar o repositório
 
 ```bash
-git clone <url-do-repositório>
-cd projeto-final-integradores-iv
+git clone https://github.com/CeciAlves/ip-pulmoscope.git
+cd ip-pulmoscope
 ```
 
 ### 2. Backend (FastAPI)
