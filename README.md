@@ -90,6 +90,13 @@ Depois de compilar, reinicie o servidor. Sem a biblioteca, sem o toolkit ou sem 
 - **"Erro ao comunicar com o backend":** confirme que o servidor está rodando na porta 8000.
 - **GPU indisponível:** verifique `nvidia-smi` e se `backend/cuda/libthreshold.so` existe (o log do servidor avisa quando não encontra a biblioteca). A aplicação segue na CPU, com um aviso.
 - **`nvcc` recusa o `g++` ("unsupported GNU version"):** aponte para um `g++` compatível com `make -C backend/cuda NVCC="nvcc -ccbin g++-12"` (troque pela versão instalada).
+- **Build do frontend falha com "Cannot find native binding":** um binário nativo do Tailwind não foi instalado (bug do npm com dependências opcionais). Reinstale as dependências exatamente como no `package-lock.json` com `npm ci`, dentro de `frontend/`.
+- **Python ou Node antigos no sistema** (ex.: Python 3.8 ou Node 18): crie um ambiente conda com as versões certas, sem mexer nas do sistema, e use-o nos dois terminais:
+
+  ```bash
+  conda create -y -n pulmoscope -c conda-forge python=3.11 nodejs=20
+  conda activate pulmoscope
+  ```
 
 ---
 
